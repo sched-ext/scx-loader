@@ -299,27 +299,10 @@ pub fn get_custom_sched_names(config: &Config) -> Vec<String> {
 }
 
 pub fn get_default_config() -> Config {
-    let supported_scheds = [
-        SupportedSched::Bpfland,
-        SupportedSched::Rusty,
-        SupportedSched::Lavd,
-        SupportedSched::Flash,
-        SupportedSched::P2DQ,
-        SupportedSched::Tickless,
-        SupportedSched::Cosmos,
-        SupportedSched::Beerland,
-        SupportedSched::Cake,
-        SupportedSched::Pandemonium,
-        SupportedSched::Flow,
-        SupportedSched::Forge,
-        SupportedSched::MLFQ,
-        SupportedSched::EEVDF,
-        SupportedSched::Rburst,
-        SupportedSched::Reevdf,
-        SupportedSched::Rlocal,
-        SupportedSched::Rvtime,
-    ];
-    let scheds_map = HashMap::from(supported_scheds.map(init_default_config_entry));
+    let scheds_map = SupportedSched::BUILTIN
+        .iter()
+        .map(init_default_config_entry)
+        .collect();
     Config {
         default_sched: None,
         default_mode: Some(SchedMode::Auto),
@@ -549,9 +532,8 @@ pub fn get_all_mode_args(
 }
 
 /// Initializes entry for config sched map
-#[allow(clippy::needless_pass_by_value)]
-fn init_default_config_entry(scx_sched: SupportedSched) -> (String, Sched) {
-    let default_modes = get_default_sched_for_config(&scx_sched);
+fn init_default_config_entry(scx_sched: &SupportedSched) -> (String, Sched) {
+    let default_modes = get_default_sched_for_config(scx_sched);
     (scx_sched.as_str().to_owned(), default_modes)
 }
 
@@ -567,6 +549,15 @@ mod tests {
 
     fn custom(name: &str) -> SchedName {
         name.parse().unwrap()
+    }
+
+    #[test]
+    fn test_default_config_has_every_builtin() {
+        let config = get_default_config();
+        assert_eq!(config.scheds.len(), SupportedSched::BUILTIN.len());
+        for sched in SupportedSched::BUILTIN {
+            assert!(config.scheds.contains_key(sched.as_str()), "{sched:?}");
+        }
     }
 
     #[test]

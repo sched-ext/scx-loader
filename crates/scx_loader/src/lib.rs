@@ -15,86 +15,118 @@ use serde::Deserialize;
 use serde::Serialize;
 use zbus::Type;
 
-/// A built-in scheduler `scx_loader` can run.
+/// `BUILTIN` is listed separately because its order is the order of the
+/// `SupportedSchedulers` D-Bus property, which clients may rely on.
 ///
-/// It goes over D-Bus and into the config as its name, e.g. `"scx_lavd"`.
-/// See [`SchedName`] for schedulers defined in the config.
-#[derive(Clone, PartialEq, Type)]
-#[zbus(signature = "s")]
-#[non_exhaustive]
-pub enum SupportedSched {
-    Bpfland,
-    Rusty,
-    Lavd,
-    Flash,
-    P2DQ,
-    Tickless,
-    Cosmos,
-    Beerland,
-    Cake,
-    Pandemonium,
-    Flow,
-    Forge,
-    MLFQ,
-    EEVDF,
-    Rburst,
-    Reevdf,
-    Rlocal,
-    Rvtime,
-}
-
-impl SupportedSched {
-    /// The scheduler's name, which is also its binary name.
-    #[must_use]
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            SupportedSched::Beerland => "scx_beerland",
-            SupportedSched::Bpfland => "scx_bpfland",
-            SupportedSched::Cake => "scx_cake",
-            SupportedSched::Cosmos => "scx_cosmos",
-            SupportedSched::EEVDF => "scx_eevdf",
-            SupportedSched::Flash => "scx_flash",
-            SupportedSched::Flow => "scx_flow",
-            SupportedSched::Forge => "scx_forge",
-            SupportedSched::Lavd => "scx_lavd",
-            SupportedSched::MLFQ => "scx_mlfq",
-            SupportedSched::Pandemonium => "scx_pandemonium",
-            SupportedSched::P2DQ => "scx_p2dq",
-            SupportedSched::Tickless => "scx_tickless",
-            SupportedSched::Rburst => "scx_rburst",
-            SupportedSched::Reevdf => "scx_reevdf",
-            SupportedSched::Rlocal => "scx_rlocal",
-            SupportedSched::Rvtime => "scx_rvtime",
-            SupportedSched::Rusty => "scx_rusty",
+/// A variant missing from `BUILTIN`, or listed twice, fails to compile with
+/// an unhelpful `mismatched types` error on `LISTED`. Two variants with the
+/// same name string only warn (`unreachable_patterns` in `from_name`).
+macro_rules! builtin_scheds {
+    (
+        $(#[$enum_attr:meta])*
+        $enum_vis:vis enum $Sched:ident {
+            $( $(#[$variant_attr:meta])* $variant:ident => $name:literal, )+
         }
-    }
+
+        $(#[$list_attr:meta])*
+        $list_vis:vis const $LIST:ident = [ $( $listed:ident ),+ $(,)? ];
+    ) => {
+        $(#[$enum_attr])*
+        $enum_vis enum $Sched {
+            $( $(#[$variant_attr])* $variant, )+
+        }
+
+        impl $Sched {
+            // Private, and `BUILTIN` is a slice, because an array's type
+            // changes with every added scheduler: a semver break.
+            const LISTED: [$Sched; [$( stringify!($variant) ),+].len()] =
+                [ $( $Sched::$listed ),+ ];
+
+            $(#[$list_attr])*
+            $list_vis const $LIST: &'static [$Sched] = &Self::LISTED;
+
+            /// The scheduler's name, which is also its binary name.
+            #[must_use]
+            pub fn as_str(&self) -> &'static str {
+                match self {
+                    $( $Sched::$variant => $name, )+
+                }
+            }
+
+            fn from_name(name: &str) -> Option<Self> {
+                match name {
+                    $( $name => Some($Sched::$variant), )+
+                    _ => None,
+                }
+            }
+        }
+
+        // `LISTED`'s length check misses a swap. this exhaustive match catches it.
+        const _: fn(&$Sched) = |sched| match sched {
+            $( $Sched::$listed )|+ => {}
+        };
+
+        /// Prints the variant name.
+        impl fmt::Debug for $Sched {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(match self {
+                    $( $Sched::$variant => stringify!($variant), )+
+                })
+            }
+        }
+    };
 }
 
-/// Prints the variant name, as `derive(Debug)` would, so messages like
-/// "running Lavd" stay as they were.
-impl fmt::Debug for SupportedSched {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            SupportedSched::Bpfland => "Bpfland",
-            SupportedSched::Rusty => "Rusty",
-            SupportedSched::Lavd => "Lavd",
-            SupportedSched::Flash => "Flash",
-            SupportedSched::P2DQ => "P2DQ",
-            SupportedSched::Tickless => "Tickless",
-            SupportedSched::Cosmos => "Cosmos",
-            SupportedSched::Beerland => "Beerland",
-            SupportedSched::Cake => "Cake",
-            SupportedSched::Pandemonium => "Pandemonium",
-            SupportedSched::Flow => "Flow",
-            SupportedSched::Forge => "Forge",
-            SupportedSched::MLFQ => "MLFQ",
-            SupportedSched::EEVDF => "EEVDF",
-            SupportedSched::Rburst => "Rburst",
-            SupportedSched::Reevdf => "Reevdf",
-            SupportedSched::Rlocal => "Rlocal",
-            SupportedSched::Rvtime => "Rvtime",
-        })
+builtin_scheds! {
+    /// A built-in scheduler `scx_loader` can run.
+    ///
+    /// It goes over D-Bus and into the config as its name.
+    /// See [`SchedName`] for schedulers defined in the config.
+    #[derive(Clone, PartialEq, Type)]
+    #[zbus(signature = "s")]
+    #[non_exhaustive]
+    pub enum SupportedSched {
+        Bpfland => "scx_bpfland",
+        Rusty => "scx_rusty",
+        Lavd => "scx_lavd",
+        Flash => "scx_flash",
+        P2DQ => "scx_p2dq",
+        Tickless => "scx_tickless",
+        Cosmos => "scx_cosmos",
+        Beerland => "scx_beerland",
+        Cake => "scx_cake",
+        Pandemonium => "scx_pandemonium",
+        Flow => "scx_flow",
+        Forge => "scx_forge",
+        MLFQ => "scx_mlfq",
+        EEVDF => "scx_eevdf",
+        Rburst => "scx_rburst",
+        Reevdf => "scx_reevdf",
+        Rlocal => "scx_rlocal",
+        Rvtime => "scx_rvtime",
     }
+
+    /// In `SupportedSchedulers` order.
+    pub const BUILTIN = [
+        Beerland,
+        Bpfland,
+        Cake,
+        Cosmos,
+        EEVDF,
+        Flash,
+        Flow,
+        Forge,
+        Lavd,
+        MLFQ,
+        Pandemonium,
+        P2DQ,
+        Tickless,
+        Rburst,
+        Reevdf,
+        Rlocal,
+        Rvtime,
+        Rusty,
+    ];
 }
 
 /// Returns `true` if `name` is usable as a custom scheduler name:
@@ -185,30 +217,12 @@ impl FromStr for SupportedSched {
     type Err = anyhow::Error;
 
     fn from_str(scx_name: &str) -> anyhow::Result<SupportedSched> {
-        match scx_name {
-            "scx_beerland" => Ok(SupportedSched::Beerland),
-            "scx_bpfland" => Ok(SupportedSched::Bpfland),
-            "scx_cake" => Ok(SupportedSched::Cake),
-            "scx_cosmos" => Ok(SupportedSched::Cosmos),
-            "scx_eevdf" => Ok(SupportedSched::EEVDF),
-            "scx_flash" => Ok(SupportedSched::Flash),
-            "scx_flow" => Ok(SupportedSched::Flow),
-            "scx_forge" => Ok(SupportedSched::Forge),
-            "scx_lavd" => Ok(SupportedSched::Lavd),
-            "scx_mlfq" => Ok(SupportedSched::MLFQ),
-            "scx_pandemonium" => Ok(SupportedSched::Pandemonium),
-            "scx_p2dq" => Ok(SupportedSched::P2DQ),
-            "scx_tickless" => Ok(SupportedSched::Tickless),
-            "scx_rburst" => Ok(SupportedSched::Rburst),
-            "scx_reevdf" => Ok(SupportedSched::Reevdf),
-            "scx_rlocal" => Ok(SupportedSched::Rlocal),
-            "scx_rvtime" => Ok(SupportedSched::Rvtime),
-            "scx_rusty" => Ok(SupportedSched::Rusty),
-            _ => Err(ParseSchedError::NotSupported {
+        SupportedSched::from_name(scx_name).ok_or_else(|| {
+            ParseSchedError::NotSupported {
                 name: scx_name.to_owned(),
             }
-            .into()),
-        }
+            .into()
+        })
     }
 }
 
@@ -270,7 +284,7 @@ impl FromStr for CustomSchedName {
     type Err = anyhow::Error;
 
     fn from_str(scx_name: &str) -> anyhow::Result<CustomSchedName> {
-        if SupportedSched::from_str(scx_name).is_ok() {
+        if SupportedSched::from_name(scx_name).is_some() {
             return Err(ParseSchedError::BuiltinName {
                 name: scx_name.to_owned(),
             }
@@ -361,12 +375,15 @@ impl FromStr for SchedName {
     type Err = anyhow::Error;
 
     fn from_str(scx_name: &str) -> anyhow::Result<SchedName> {
-        match SupportedSched::from_str(scx_name) {
-            Ok(builtin) => Ok(SchedName::Builtin(builtin)),
-            Err(_) if is_valid_custom_name(scx_name) => {
-                Ok(SchedName::Custom(CustomSchedName(scx_name.to_owned())))
+        if let Some(builtin) = SupportedSched::from_name(scx_name) {
+            Ok(SchedName::Builtin(builtin))
+        } else if is_valid_custom_name(scx_name) {
+            Ok(SchedName::Custom(CustomSchedName(scx_name.to_owned())))
+        } else {
+            Err(ParseSchedError::NotSupported {
+                name: scx_name.to_owned(),
             }
-            Err(err) => Err(err),
+            .into())
         }
     }
 }
@@ -551,6 +568,30 @@ mod tests {
         ] {
             assert_eq!(err.to_string(), message);
         }
+    }
+
+    #[test]
+    fn builtin_names_round_trip() {
+        for sched in SupportedSched::BUILTIN {
+            let name = sched.as_str();
+            assert!(is_valid_custom_name(name), "{name}");
+            assert_eq!(&name.parse::<SupportedSched>().unwrap(), sched, "{name}");
+            assert_eq!(
+                name.parse::<SchedName>().unwrap(),
+                SchedName::Builtin(sched.clone()),
+                "{name}"
+            );
+            assert!(name.parse::<CustomSchedName>().is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn builtin_list_has_no_duplicates() {
+        let names: std::collections::HashSet<&str> = SupportedSched::BUILTIN
+            .iter()
+            .map(SupportedSched::as_str)
+            .collect();
+        assert_eq!(names.len(), SupportedSched::BUILTIN.len());
     }
 
     #[test]

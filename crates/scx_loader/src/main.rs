@@ -142,29 +142,9 @@ impl ScxLoader {
     /// ones defined in the config
     #[zbus(property)]
     fn supported_schedulers(&self) -> Vec<String> {
-        let builtin = [
-            "scx_beerland",
-            "scx_bpfland",
-            "scx_cake",
-            "scx_cosmos",
-            "scx_eevdf",
-            "scx_flash",
-            "scx_flow",
-            "scx_forge",
-            "scx_lavd",
-            "scx_mlfq",
-            "scx_pandemonium",
-            "scx_p2dq",
-            "scx_tickless",
-            "scx_rburst",
-            "scx_reevdf",
-            "scx_rlocal",
-            "scx_rvtime",
-            "scx_rusty",
-        ];
-        builtin
-            .into_iter()
-            .map(String::from)
+        SupportedSched::BUILTIN
+            .iter()
+            .map(|sched| sched.as_str().to_owned())
             .chain(config::get_custom_sched_names(&self.config))
             .collect()
     }
