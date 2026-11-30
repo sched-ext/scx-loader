@@ -17,6 +17,45 @@ use crate::SchedMode;
 use crate::SchedName;
 use crate::SupportedSched;
 
+/// Why a config file was rejected.
+///
+/// I/O and TOML syntax errors are passed through unwrapped instead, as
+/// [`std::io::Error`] and [`toml::de::Error`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ConfigError {
+    /// None of the config file locations exists.
+    #[error("Failed to find config!")]
+    NotFound,
+    /// The config file is empty.
+    #[error("The config file is empty!")]
+    Empty,
+    /// A `[scheds.NAME]` entry has a `path` with custom scheds disabled.
+    #[error(
+        "[scheds.{name}]: `path` defines a custom scheduler, which needs \
+         `allow_custom_scheds = true`"
+    )]
+    CustomSchedsDisabled { name: String },
+    /// A built-in scheduler's `[scheds.NAME]` entry has a `path`.
+    #[error(
+        "[scheds.{name}]: `path` is only allowed for custom schedulers, and {name} is built in"
+    )]
+    BuiltinHasPath { name: String },
+    /// A custom scheduler's name isn't `scx_` followed by lowercase letters,
+    /// digits or `_`.
+    #[error(
+        "[scheds.{name}]: a custom scheduler name must be `scx_` followed by lowercase \
+         letters, digits or `_`"
+    )]
+    InvalidCustomName { name: String },
+    /// A custom scheduler's `path` isn't absolute.
+    #[error("[scheds.{name}]: `path` must be absolute, got {path:?}")]
+    RelativePath { name: String, path: String },
+    /// `default_sched` names a custom scheduler the config doesn't define.
+    #[error("default_sched {name} is not built in and [scheds.{name}] has no `path`")]
+    UndefinedDefaultSched { name: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 #[non_exhaustive]
@@ -135,12 +174,12 @@ pub fn get_config_path() -> Result<String> {
         return Ok(check_path);
     }
 
-    anyhow::bail!("Failed to find config!");
+    Err(ConfigError::NotFound.into())
 }
 
 fn parse_config_content(file_content: &str) -> Result<Config> {
     if file_content.is_empty() {
-        anyhow::bail!("The config file is empty!")
+        return Err(ConfigError::Empty.into());
     }
     let config: Config = toml::from_str(file_content)?;
     validate_config(&config)?;
@@ -160,32 +199,31 @@ fn validate_config(config: &Config) -> Result<()> {
             continue;
         };
         if !config.allow_custom_scheds {
-            anyhow::bail!(
-                "[scheds.{name}]: `path` defines a custom scheduler, which needs \
-                 `allow_custom_scheds = true`"
-            );
+            return Err(ConfigError::CustomSchedsDisabled { name: name.clone() }.into());
         }
         match name.parse::<SchedName>() {
             Ok(SchedName::Custom(_)) => {}
-            Ok(SchedName::Builtin(_)) => anyhow::bail!(
-                "[scheds.{name}]: `path` is only allowed for custom schedulers, and {name} is \
-                 built in"
-            ),
-            Err(_) => anyhow::bail!(
-                "[scheds.{name}]: a custom scheduler name must be `scx_` followed by lowercase \
-                 letters, digits or `_`"
-            ),
+            Ok(SchedName::Builtin(_)) => {
+                return Err(ConfigError::BuiltinHasPath { name: name.clone() }.into());
+            }
+            Err(_) => return Err(ConfigError::InvalidCustomName { name: name.clone() }.into()),
         }
         if !Path::new(path).is_absolute() {
-            anyhow::bail!("[scheds.{name}]: `path` must be absolute, got {path:?}");
+            return Err(ConfigError::RelativePath {
+                name: name.clone(),
+                path: path.clone(),
+            }
+            .into());
         }
     }
 
     if let Some(default_sched) = &config.default_sched
         && !is_known_sched(config, default_sched)
     {
-        let name = default_sched.as_str();
-        anyhow::bail!("default_sched {name} is not built in and [scheds.{name}] has no `path`");
+        return Err(ConfigError::UndefinedDefaultSched {
+            name: default_sched.as_str().to_owned(),
+        }
+        .into());
     }
 
     Ok(())
@@ -514,6 +552,10 @@ mod tests {
         assert_eq!(parsed_config, expected_config);
     }
 
+    fn config_error(err: anyhow::Error) -> ConfigError {
+        err.downcast::<ConfigError>().expect("not a ConfigError")
+    }
+
     #[test]
     fn test_simple_fallback_config_flags() {
         let config_str = r#"
@@ -729,26 +771,55 @@ gaming_mode = ["--fast"]
 [scheds.scx_mine]
 path = "/usr/local/bin/scx_mine"
 "#;
-        let err = parse_config_content(config_str).unwrap_err();
-        assert!(err.to_string().contains("allow_custom_scheds"), "{err}");
+        assert_eq!(
+            config_error(parse_config_content(config_str).unwrap_err()),
+            ConfigError::CustomSchedsDisabled {
+                name: "scx_mine".to_owned()
+            }
+        );
     }
 
     #[test]
     fn test_custom_sched_rejects_bad_entries() {
-        for entry in [
+        let name = |name: &str| name.to_owned();
+        for (entry, expected) in [
             // A built-in scheduler can't get a path.
-            "[scheds.scx_lavd]\npath = \"/opt/scx_lavd\"",
+            (
+                "[scheds.scx_lavd]\npath = \"/opt/scx_lavd\"",
+                ConfigError::BuiltinHasPath {
+                    name: name("scx_lavd"),
+                },
+            ),
             // The path must be absolute, so it's never looked up in PATH.
-            "[scheds.scx_mine]\npath = \"scx_mine\"",
-            "[scheds.scx_mine]\npath = \"./scx_mine\"",
+            (
+                "[scheds.scx_mine]\npath = \"scx_mine\"",
+                ConfigError::RelativePath {
+                    name: name("scx_mine"),
+                    path: name("scx_mine"),
+                },
+            ),
+            (
+                "[scheds.scx_mine]\npath = \"./scx_mine\"",
+                ConfigError::RelativePath {
+                    name: name("scx_mine"),
+                    path: name("./scx_mine"),
+                },
+            ),
             // The name must look like a scheduler name.
-            "[scheds.mine]\npath = \"/opt/mine\"",
-            "[scheds.scx_Mine]\npath = \"/opt/scx_mine\"",
+            (
+                "[scheds.mine]\npath = \"/opt/mine\"",
+                ConfigError::InvalidCustomName { name: name("mine") },
+            ),
+            (
+                "[scheds.scx_Mine]\npath = \"/opt/scx_mine\"",
+                ConfigError::InvalidCustomName {
+                    name: name("scx_Mine"),
+                },
+            ),
         ] {
             let config_str = format!("allow_custom_scheds = true\n{entry}\n");
             let err = parse_config_content(&config_str).unwrap_err();
-            // A validation error, not a TOML syntax error in the fixture.
-            assert!(err.to_string().starts_with("[scheds."), "{entry}: {err}");
+            assert_eq!(config_error(err), expected, "{entry}");
         }
     }
 
@@ -758,7 +829,20 @@ path = "/usr/local/bin/scx_mine"
 allow_custom_scheds = true
 default_sched = "scx_mine"
 "#;
-        assert!(parse_config_content(config_str).is_err());
+        assert_eq!(
+            config_error(parse_config_content(config_str).unwrap_err()),
+            ConfigError::UndefinedDefaultSched {
+                name: "scx_mine".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn test_empty_config_is_rejected() {
+        assert_eq!(
+            config_error(parse_config_content("").unwrap_err()),
+            ConfigError::Empty
+        );
     }
 
     #[test]

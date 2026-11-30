@@ -16,6 +16,7 @@ log = "0.4.35"
 nix = { features = ["process", "signal"], default-features = false, version = "0.32.0" }
 serde = { version = "1.0.229", features = ["derive"] }
 sysinfo = "0.38.4"
+thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["macros", "sync", "rt-multi-thread", "process"] }
 tokio-util = "0.7.20"
 toml = "1.2.3"

@@ -121,6 +121,50 @@ impl<'de> Deserialize<'de> for SupportedSched {
     }
 }
 
+/// Why a scheduler name didn't parse.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ParseSchedError {
+    /// Not the name of a built-in scheduler, nor, when parsing a
+    /// [`SchedName`], a valid custom scheduler name.
+    #[error("{name} is not supported")]
+    NotSupported { name: String },
+    /// A [`CustomSchedName`] that is the name of a built-in scheduler.
+    #[error("{name} is a built-in scheduler")]
+    BuiltinName { name: String },
+    /// A [`CustomSchedName`] that isn't `scx_` followed by lowercase ASCII
+    /// letters, digits and `_`.
+    #[error("{name} is not a valid custom scheduler name")]
+    InvalidCustomName { name: String },
+}
+
+impl ParseSchedError {
+    /// The name that failed to parse.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::NotSupported { name }
+            | Self::BuiltinName { name }
+            | Self::InvalidCustomName { name } => name,
+        }
+    }
+}
+
+/// A name that isn't a [`SchedMode`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{name} is not supported")]
+pub struct ParseModeError {
+    name: String,
+}
+
+impl ParseModeError {
+    /// The name that failed to parse.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
 impl FromStr for SupportedSched {
     type Err = anyhow::Error;
 
@@ -144,7 +188,10 @@ impl FromStr for SupportedSched {
             "scx_rlocal" => Ok(SupportedSched::Rlocal),
             "scx_rvtime" => Ok(SupportedSched::Rvtime),
             "scx_rusty" => Ok(SupportedSched::Rusty),
-            _ => Err(anyhow::anyhow!("{scx_name} is not supported")),
+            _ => Err(ParseSchedError::NotSupported {
+                name: scx_name.to_owned(),
+            }
+            .into()),
         }
     }
 }
@@ -208,10 +255,16 @@ impl FromStr for CustomSchedName {
 
     fn from_str(scx_name: &str) -> anyhow::Result<CustomSchedName> {
         if SupportedSched::from_str(scx_name).is_ok() {
-            anyhow::bail!("{scx_name} is a built-in scheduler");
+            return Err(ParseSchedError::BuiltinName {
+                name: scx_name.to_owned(),
+            }
+            .into());
         }
         if !is_valid_custom_name(scx_name) {
-            anyhow::bail!("{scx_name} is not a valid custom scheduler name");
+            return Err(ParseSchedError::InvalidCustomName {
+                name: scx_name.to_owned(),
+            }
+            .into());
         }
         Ok(CustomSchedName(scx_name.to_owned()))
     }
@@ -333,7 +386,10 @@ impl FromStr for SchedMode {
             "powersave" => Ok(SchedMode::PowerSave),
             "lowlatency" => Ok(SchedMode::LowLatency),
             "server" => Ok(SchedMode::Server),
-            _ => Err(anyhow::anyhow!("{mode_name} is not supported")),
+            _ => Err(ParseModeError {
+                name: mode_name.to_owned(),
+            }
+            .into()),
         }
     }
 }
@@ -418,6 +474,67 @@ mod tests {
         }
         assert!("scx_mine".parse::<SupportedSched>().is_err());
         assert!("scx_lavd".parse::<CustomSchedName>().is_err());
+    }
+
+    #[test]
+    fn parse_errors_are_typed() {
+        let kind = |err: anyhow::Error| err.downcast::<ParseSchedError>().unwrap();
+        assert_eq!(
+            kind("scx_mine".parse::<SupportedSched>().unwrap_err()),
+            ParseSchedError::NotSupported {
+                name: "scx_mine".to_owned()
+            }
+        );
+        assert_eq!(
+            kind("scx_lavd".parse::<CustomSchedName>().unwrap_err()),
+            ParseSchedError::BuiltinName {
+                name: "scx_lavd".to_owned()
+            }
+        );
+        assert_eq!(
+            kind("scx_Foo".parse::<CustomSchedName>().unwrap_err()),
+            ParseSchedError::InvalidCustomName {
+                name: "scx_Foo".to_owned()
+            }
+        );
+        assert_eq!(
+            kind("lavd".parse::<SchedName>().unwrap_err()).name(),
+            "lavd"
+        );
+
+        let mode_err = "turbo".parse::<SchedMode>().unwrap_err();
+        assert_eq!(
+            mode_err.downcast_ref::<ParseModeError>().unwrap().name(),
+            "turbo"
+        );
+    }
+
+    #[test]
+    fn parse_error_messages_are_unchanged() {
+        for (err, message) in [
+            (
+                "scx_mine".parse::<SupportedSched>().unwrap_err(),
+                "scx_mine is not supported",
+            ),
+            (
+                "scx_lavd".parse::<CustomSchedName>().unwrap_err(),
+                "scx_lavd is a built-in scheduler",
+            ),
+            (
+                "scx_Foo".parse::<CustomSchedName>().unwrap_err(),
+                "scx_Foo is not a valid custom scheduler name",
+            ),
+            (
+                "lavd".parse::<SchedName>().unwrap_err(),
+                "lavd is not supported",
+            ),
+            (
+                "turbo".parse::<SchedMode>().unwrap_err(),
+                "turbo is not supported",
+            ),
+        ] {
+            assert_eq!(err.to_string(), message);
+        }
     }
 
     #[test]
