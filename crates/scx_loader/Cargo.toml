@@ -23,6 +23,9 @@ toml = "1.2.3"
 zbus = { version = "6.5.0", features = ["tokio", "proxy", "service"], default-features = false }
 zbus_polkit = { version = "7.0.0", features = ["tokio"], default-features = false }
 
+[dev-dependencies]
+indoc = "2.0.8"
+
 [lib]
 path = "src/lib.rs"
 

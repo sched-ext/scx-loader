@@ -533,6 +533,7 @@ fn init_default_config_entry(scx_sched: SupportedSched) -> (String, Sched) {
 #[cfg(test)]
 mod tests {
     use crate::config::*;
+    use indoc::indoc;
 
     /// TOML fixture mirroring the hardcoded defaults from `get_default_config`.
     /// Lives in its own file (rather than an inline string) so it's easy to
@@ -558,9 +559,9 @@ mod tests {
 
     #[test]
     fn test_simple_fallback_config_flags() {
-        let config_str = r#"
-default_mode = "Auto"
-"#;
+        let config_str = indoc! {r#"
+            default_mode = "Auto"
+        "#};
 
         let parsed_config = parse_config_content(config_str).expect("Failed to parse config");
 
@@ -579,12 +580,12 @@ default_mode = "Auto"
 
     #[test]
     fn test_sched_fallback_config_flags() {
-        let config_str = r#"
-default_mode = "Auto"
+        let config_str = indoc! {r#"
+            default_mode = "Auto"
 
-[scheds.scx_lavd]
-auto_mode = ["--help"]
-"#;
+            [scheds.scx_lavd]
+            auto_mode = ["--help"]
+        "#};
 
         let parsed_config = parse_config_content(config_str).expect("Failed to parse config");
 
@@ -669,14 +670,14 @@ gaming_mode = []
 
     #[test]
     fn test_get_configured_modes() {
-        let config_str = r#"
-[scheds.scx_cake]
-auto_mode = ["--profile", "default"]
-gaming_mode = []
-lowlatency_mode = ["--profile", "esports"]
-powersave_mode = ["--profile", "battery"]
-server_mode = []
-"#;
+        let config_str = indoc! {r#"
+            [scheds.scx_cake]
+            auto_mode = ["--profile", "default"]
+            gaming_mode = []
+            lowlatency_mode = ["--profile", "esports"]
+            powersave_mode = ["--profile", "battery"]
+            server_mode = []
+        "#};
         let parsed_config = parse_config_content(config_str).expect("Failed to parse config");
 
         let configured_modes = get_configured_modes(&parsed_config, &SupportedSched::Cake);
@@ -691,14 +692,14 @@ server_mode = []
 
     #[test]
     fn test_get_all_mode_args() {
-        let config_str = r#"
-[scheds.scx_cake]
-auto_mode = ["--profile", "default"]
-gaming_mode = []
-powersave_mode = ["--profile", "battery"]
-lowlatency_mode = ["--profile", "esports"]
-server_mode = ["--profile", "gaming"]
-"#;
+        let config_str = indoc! {r#"
+            [scheds.scx_cake]
+            auto_mode = ["--profile", "default"]
+            gaming_mode = []
+            powersave_mode = ["--profile", "battery"]
+            lowlatency_mode = ["--profile", "esports"]
+            server_mode = ["--profile", "gaming"]
+        "#};
         let parsed_config = parse_config_content(config_str).expect("Failed to parse config");
 
         let mode_args = get_all_mode_args(&parsed_config, &SupportedSched::Cake);
@@ -731,14 +732,14 @@ server_mode = ["--profile", "gaming"]
 
     #[test]
     fn test_custom_sched() {
-        let config_str = r#"
-allow_custom_scheds = true
-default_sched = "scx_mine"
+        let config_str = indoc! {r#"
+            allow_custom_scheds = true
+            default_sched = "scx_mine"
 
-[scheds.scx_mine]
-path = "/usr/local/bin/scx_mine"
-gaming_mode = ["--fast"]
-"#;
+            [scheds.scx_mine]
+            path = "/usr/local/bin/scx_mine"
+            gaming_mode = ["--fast"]
+        "#};
         let config = parse_config_content(config_str).expect("Failed to parse config");
         let mine = custom("scx_mine");
 
@@ -767,10 +768,10 @@ gaming_mode = ["--fast"]
 
     #[test]
     fn test_custom_sched_needs_opt_in() {
-        let config_str = r#"
-[scheds.scx_mine]
-path = "/usr/local/bin/scx_mine"
-"#;
+        let config_str = indoc! {r#"
+            [scheds.scx_mine]
+            path = "/usr/local/bin/scx_mine"
+        "#};
         assert_eq!(
             config_error(parse_config_content(config_str).unwrap_err()),
             ConfigError::CustomSchedsDisabled {
@@ -825,10 +826,10 @@ path = "/usr/local/bin/scx_mine"
 
     #[test]
     fn test_default_sched_must_be_defined() {
-        let config_str = r#"
-allow_custom_scheds = true
-default_sched = "scx_mine"
-"#;
+        let config_str = indoc! {r#"
+            allow_custom_scheds = true
+            default_sched = "scx_mine"
+        "#};
         assert_eq!(
             config_error(parse_config_content(config_str).unwrap_err()),
             ConfigError::UndefinedDefaultSched {
@@ -849,12 +850,12 @@ default_sched = "scx_mine"
     fn test_unknown_sched_without_path_is_ignored() {
         // An entry for a scheduler scx_loader doesn't know still loads, as
         // before, but doesn't make that scheduler available.
-        let config_str = r#"
-allow_custom_scheds = true
+        let config_str = indoc! {r#"
+            allow_custom_scheds = true
 
-[scheds.scx_gone]
-auto_mode = ["-v"]
-"#;
+            [scheds.scx_gone]
+            auto_mode = ["-v"]
+        "#};
         let config = parse_config_content(config_str).expect("Failed to parse config");
         assert!(!is_known_sched(&config, &custom("scx_gone")));
         assert!(get_sched_program(&config, &custom("scx_gone")).is_none());
