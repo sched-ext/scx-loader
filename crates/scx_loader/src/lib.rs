@@ -121,25 +121,35 @@ impl<'de> Deserialize<'de> for SupportedSched {
     }
 }
 
-/// Why a scheduler name didn't parse.
+/// Reasons why parsing a scheduler name might fail
+///
+/// Only ever returned inside an `anyhow::Error` (the `FromStr` error),
+/// to get the actual error type use `downcast_ref`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ParseSchedError {
-    /// Not the name of a built-in scheduler, nor, when parsing a
-    /// [`SchedName`], a valid custom scheduler name.
+    /// The name isn't one of the parsed type's names.
+    ///
+    /// [`SupportedSched`] returns this for every name that isn't built in,
+    /// including valid custom names such as `scx_mine`, parse a [`SchedName`]
+    /// to accept both. `SchedName` returns this for a malformed name too, and
+    /// never returns [`ParseSchedError::InvalidCustomName`].
     #[error("{name} is not supported")]
     NotSupported { name: String },
-    /// A [`CustomSchedName`] that is the name of a built-in scheduler.
+    /// A [`CustomSchedName`] was parsed from the name of a built-in scheduler.
+    ///
+    /// Built-in names always parse as [`SchedName::Builtin`], so they can't
+    /// also name a custom scheduler.
     #[error("{name} is a built-in scheduler")]
     BuiltinName { name: String },
-    /// A [`CustomSchedName`] that isn't `scx_` followed by lowercase ASCII
-    /// letters, digits and `_`.
+    /// A [`CustomSchedName`] was parsed from a name that isn't `scx_` followed
+    /// by lowercase ASCII letters, digits and `_`, such as `scx_Foo` or
+    /// `scx_a-b`.
     #[error("{name} is not a valid custom scheduler name")]
     InvalidCustomName { name: String },
 }
 
 impl ParseSchedError {
-    /// The name that failed to parse.
     #[must_use]
     pub fn name(&self) -> &str {
         match self {
@@ -150,7 +160,14 @@ impl ParseSchedError {
     }
 }
 
-/// A name that isn't a [`SchedMode`].
+/// Error returned when parsing a scheduler mode name fails
+///
+/// Only ever returned inside an `anyhow::Error`, like [`ParseSchedError`].
+///
+/// `FromStr` accepts only the lowercase names (`auto`, `gaming`, `powersave`,
+/// `lowlatency`, `server`). The config file accepts only the variant names
+/// (`"Auto"`, ...) and rejects anything else with a [`toml::de::Error`], over
+/// D-Bus a mode is its integer value.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{name} is not supported")]
 pub struct ParseModeError {
@@ -158,7 +175,6 @@ pub struct ParseModeError {
 }
 
 impl ParseModeError {
-    /// The name that failed to parse.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name

@@ -17,41 +17,66 @@ use crate::SchedMode;
 use crate::SchedName;
 use crate::SupportedSched;
 
-/// Why a config file was rejected.
+/// Errors triggered while loading or validating a config file
 ///
-/// I/O and TOML syntax errors are passed through unwrapped instead, as
-/// [`std::io::Error`] and [`toml::de::Error`].
+/// Validation stops at the first bad `[scheds.NAME]` entry. Entries are
+/// checked in `HashMap` order, so with several bad entries, which one is
+/// reported can change from run to run.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ConfigError {
-    /// None of the config file locations exists.
+    /// None of the config file locations exist.
+    ///
+    /// Only [`get_config_path`] returns this. [`init_config`] treats a
+    /// missing config as "use the defaults" and never fails with it.
     #[error("Failed to find config!")]
     NotFound,
-    /// The config file is empty.
+    /// The config file is zero bytes long.
+    ///
+    /// A file holding only whitespace or comments isn't empty in this sense:
+    /// it parses, and every setting takes its default.
     #[error("The config file is empty!")]
     Empty,
-    /// A `[scheds.NAME]` entry has a `path` with custom scheds disabled.
+    /// A `[scheds.NAME]` entry has a `path`, but `allow_custom_scheds` isn't
+    /// `true`.
+    ///
+    /// This is checked before anything else about the entry, so a `path` on a
+    /// built-in scheduler is reported as this, not as
+    /// [`ConfigError::BuiltinHasPath`], while custom schedulers are off.
     #[error(
         "[scheds.{name}]: `path` defines a custom scheduler, which needs \
          `allow_custom_scheds = true`"
     )]
     CustomSchedsDisabled { name: String },
-    /// A built-in scheduler's `[scheds.NAME]` entry has a `path`.
+    /// A `[scheds.NAME]` entry for a built-in scheduler has a `path`.
+    ///
+    /// Built-in schedulers always run the binary of that name from `PATH`,
+    /// can only define a new scheduler.
     #[error(
         "[scheds.{name}]: `path` is only allowed for custom schedulers, and {name} is built in"
     )]
     BuiltinHasPath { name: String },
-    /// A custom scheduler's name isn't `scx_` followed by lowercase letters,
-    /// digits or `_`.
+    /// A `[scheds.NAME]` entry has a `path`, but `NAME` isn't a valid custom
+    /// scheduler name.
+    ///
+    /// Entries without a `path` are never checked, so a misspelled name there
+    /// is silently ignored instead.
     #[error(
         "[scheds.{name}]: a custom scheduler name must be `scx_` followed by lowercase \
          letters, digits or `_`"
     )]
     InvalidCustomName { name: String },
-    /// A custom scheduler's `path` isn't absolute.
+    /// A custom scheduler's `path` is relative.
+    ///
+    /// Only the form is checked: the file may still be missing or not
+    /// executable, which shows only when the scheduler is started.
     #[error("[scheds.{name}]: `path` must be absolute, got {path:?}")]
     RelativePath { name: String, path: String },
-    /// `default_sched` names a custom scheduler the config doesn't define.
+    /// `default_sched` has the form of a custom scheduler name, but the config
+    /// doesn't define that scheduler.
+    ///
+    /// Also returned when the `[scheds.NAME]` entry exists but
+    /// `allow_custom_scheds` isn't `true`.
     #[error("default_sched {name} is not built in and [scheds.{name}] has no `path`")]
     UndefinedDefaultSched { name: String },
 }
