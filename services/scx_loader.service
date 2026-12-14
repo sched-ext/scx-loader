@@ -1,5 +1,6 @@
 [Unit]
 Description=DBUS on-demand loader of sched-ext schedulers
+After=amd-x3d-cache-mode.service
 
 [Service]
 Type=dbus
