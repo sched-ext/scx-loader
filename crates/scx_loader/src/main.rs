@@ -696,6 +696,13 @@ fn start_scheduler(
                         let status = status.expect("child process encountered an error");
                         last_status = Some(status);
                         if !status.success() {
+                            if status.code() == Some(2) {
+                                log::error!(
+                                    "Scheduler '{program}' rejected arguments {args:?} (exit code 2); \
+                                     check for outdated flags in /etc/scx_loader.toml or /etc/scx_loader/config.toml"
+                                );
+                                break;
+                            }
                             failed = true;
                         }
                         log::debug!("Child process exited with status: {status:?}");
