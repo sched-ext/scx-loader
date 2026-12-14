@@ -157,6 +157,12 @@ fn parse_config_content(file_content: &str) -> Result<Config> {
 fn validate_config(config: &Config) -> Result<()> {
     for (name, sched) in &config.scheds {
         let Some(path) = &sched.path else {
+            if name.parse::<SupportedSched>().is_err() {
+                log::warn!(
+                    "Ignoring unknown scheduler entry [scheds.{name}] in config \
+                     (not a built-in scheduler and no `path` set); remove it if retired"
+                );
+            }
             continue;
         };
         if !config.allow_custom_scheds {
