@@ -27,45 +27,52 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::time::Duration;
 use tokio::time::Instant;
+use tokio_util::sync::{CancellationToken, DropGuard};
 use zbus::Connection;
 use zbus::interface;
 use zbus::message::Header;
 use zbus_polkit::policykit1::{AuthorityProxy, CheckAuthorizationFlags, Subject};
 
-#[derive(Debug, PartialEq)]
+/// Travels with a request to run a scheduler and is dropped once that request
+/// is over: the scheduler exited, was stopped, or couldn't be started.
+type RunGuard = DropGuard;
+
+#[derive(Debug)]
 enum ScxMessage {
     /// Quit the `scx_loader`
     Quit,
     /// Stop the scheduler, if any
     StopSched,
     /// Start the scheduler with the given mode
-    StartSched((SchedName, SchedMode)),
+    StartSched((SchedName, SchedMode, RunGuard)),
     /// Start the scheduler with the given scx arguments
-    StartSchedArgs((SchedName, Vec<String>)),
+    StartSchedArgs((SchedName, Vec<String>, RunGuard)),
     /// Switch to another scheduler with the given mode
-    SwitchSched((SchedName, SchedMode)),
+    SwitchSched((SchedName, SchedMode, RunGuard)),
     /// Switch to another scheduler with the given scx arguments
-    SwitchSchedArgs((SchedName, Vec<String>)),
+    SwitchSchedArgs((SchedName, Vec<String>, RunGuard)),
     /// Restart the currently running scheduler with original configuration
-    RestartSched((SchedName, Option<Vec<String>>, SchedMode)),
+    RestartSched((SchedName, Option<Vec<String>>, SchedMode, RunGuard)),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 enum RunnerMessage {
     /// Switch to another scheduler with the given scx arguments
-    Switch((SchedName, Vec<String>)),
+    Switch((SchedName, Vec<String>, RunGuard)),
     /// Start the scheduler with the given scx arguments
-    Start((SchedName, Vec<String>)),
+    Start((SchedName, Vec<String>, RunGuard)),
     /// Stop the scheduler, if any
     Stop,
     /// Restart the currently running scheduler with same arguments
-    Restart((SchedName, Vec<String>)),
+    Restart((SchedName, Vec<String>, RunGuard)),
 }
 
 struct ScxLoader {
     current_scx: Option<SchedName>,
     current_mode: SchedMode,
     current_args: Option<Vec<String>>,
+    /// Cancelled when the `RunGuard` of the current scheduler is dropped
+    run_ended: CancellationToken,
     channel: UnboundedSender<ScxMessage>,
     // Store default configuration from config file
     default_sched: Option<SchedName>,
@@ -91,6 +98,7 @@ impl ScxLoader {
             current_scx: None,
             current_mode: SchedMode::Auto,
             current_args: None,
+            run_ended: CancellationToken::new(),
             channel,
             default_sched: config.default_sched.clone(),
             default_mode: config.default_mode.unwrap_or(SchedMode::Auto),
@@ -110,6 +118,39 @@ impl ScxLoader {
             )))
         }
     }
+
+    /// Returns the scheduler that is running, if any. A scheduler can exit on
+    /// its own, e.g. when the kernel ejects it, so `current_scx` isn't enough.
+    fn running_scx(&self) -> Option<&SchedName> {
+        self.current_scx
+            .as_ref()
+            .filter(|_| !self.run_ended.is_cancelled())
+    }
+
+    fn check_not_running(&self) -> zbus::fdo::Result<()> {
+        if let Some(scx_name) = self.running_scx() {
+            return Err(zbus::fdo::Error::Failed(format!(
+                "{} is already running",
+                scx_name.as_str()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Records the scheduler that is about to run. The returned guard goes
+    /// with the request.
+    fn set_current(
+        &mut self,
+        scx_name: SchedName,
+        mode: SchedMode,
+        args: Option<Vec<String>>,
+    ) -> RunGuard {
+        self.current_scx = Some(scx_name);
+        self.current_mode = mode;
+        self.current_args = args;
+        self.run_ended = CancellationToken::new();
+        self.run_ended.clone().drop_guard()
+    }
 }
 
 #[interface(name = "org.scx.Loader")]
@@ -117,7 +158,7 @@ impl ScxLoader {
     /// Get currently running scheduler, in case non is running return "unknown"
     #[zbus(property)]
     fn current_scheduler(&self) -> String {
-        if let Some(current_scx) = &self.current_scx {
+        if let Some(current_scx) = self.running_scx() {
             let current_scx = current_scx.as_str();
             log::debug!("called {current_scx:?}");
             current_scx.into()
@@ -129,13 +170,21 @@ impl ScxLoader {
     /// Get scheduler mode
     #[zbus(property)]
     fn scheduler_mode(&self) -> SchedMode {
-        self.current_mode
+        if self.running_scx().is_some() {
+            self.current_mode
+        } else {
+            SchedMode::Auto
+        }
     }
 
     /// Get arguments used for currently running scheduler
     #[zbus(property)]
     fn current_scheduler_args(&self) -> Vec<String> {
-        self.current_args.clone().unwrap_or_default()
+        if self.running_scx().is_some() {
+            self.current_args.clone().unwrap_or_default()
+        } else {
+            Vec::new()
+        }
     }
 
     /// Get list of supported schedulers: the built-in ones, then the custom
@@ -211,14 +260,13 @@ impl ScxLoader {
     ) -> zbus::fdo::Result<()> {
         self.check_known_sched(&scx_name)?;
         check_authorization_inter(conn, &hdr, ROOT_ACTION_ID).await?;
+        self.check_not_running()?;
         log::info!("starting {scx_name:?} with mode {sched_mode:?}..");
 
+        let guard = self.set_current(scx_name.clone(), sched_mode, None);
         let _ = self
             .channel
-            .send(ScxMessage::StartSched((scx_name.clone(), sched_mode)));
-        self.current_scx = Some(scx_name);
-        self.current_mode = sched_mode;
-        self.current_args = None;
+            .send(ScxMessage::StartSched((scx_name, sched_mode, guard)));
 
         Ok(())
     }
@@ -232,16 +280,14 @@ impl ScxLoader {
     ) -> zbus::fdo::Result<()> {
         self.check_known_sched(&scx_name)?;
         check_authorization_inter(conn, &hdr, ROOT_ACTION_ID).await?;
+        self.check_not_running()?;
         log::info!("starting {scx_name:?} with args {scx_args:?}..");
 
-        let _ = self.channel.send(ScxMessage::StartSchedArgs((
-            scx_name.clone(),
-            scx_args.clone(),
-        )));
-        self.current_scx = Some(scx_name);
         // reset mode to auto
-        self.current_mode = SchedMode::Auto;
-        self.current_args = Some(scx_args);
+        let guard = self.set_current(scx_name.clone(), SchedMode::Auto, Some(scx_args.clone()));
+        let _ = self
+            .channel
+            .send(ScxMessage::StartSchedArgs((scx_name, scx_args, guard)));
 
         Ok(())
     }
@@ -257,12 +303,10 @@ impl ScxLoader {
         check_authorization_inter(conn, &hdr, ROOT_ACTION_ID).await?;
         log::info!("switching {scx_name:?} with mode {sched_mode:?}..");
 
+        let guard = self.set_current(scx_name.clone(), sched_mode, None);
         let _ = self
             .channel
-            .send(ScxMessage::SwitchSched((scx_name.clone(), sched_mode)));
-        self.current_scx = Some(scx_name);
-        self.current_mode = sched_mode;
-        self.current_args = None;
+            .send(ScxMessage::SwitchSched((scx_name, sched_mode, guard)));
 
         Ok(())
     }
@@ -278,14 +322,11 @@ impl ScxLoader {
         check_authorization_inter(conn, &hdr, ROOT_ACTION_ID).await?;
         log::info!("switching {scx_name:?} with args {scx_args:?}..");
 
-        let _ = self.channel.send(ScxMessage::SwitchSchedArgs((
-            scx_name.clone(),
-            scx_args.clone(),
-        )));
-        self.current_scx = Some(scx_name);
         // reset mode to auto
-        self.current_mode = SchedMode::Auto;
-        self.current_args = Some(scx_args);
+        let guard = self.set_current(scx_name.clone(), SchedMode::Auto, Some(scx_args.clone()));
+        let _ = self
+            .channel
+            .send(ScxMessage::SwitchSchedArgs((scx_name, scx_args, guard)));
 
         Ok(())
     }
@@ -314,15 +355,13 @@ impl ScxLoader {
         #[zbus(header)] hdr: Header<'_>,
     ) -> zbus::fdo::Result<()> {
         check_authorization_inter(conn, &hdr, ROOT_ACTION_ID).await?;
-        if let Some(current_scx) = &self.current_scx {
-            let scx_name = current_scx.as_str();
-
-            log::info!("restarting {scx_name:?}..");
-            let _ = self.channel.send(ScxMessage::RestartSched((
-                current_scx.clone(),
-                self.current_args.clone(),
-                self.current_mode,
-            )));
+        if let Some(scx_name) = self.running_scx().cloned() {
+            log::info!("restarting {:?}..", scx_name.as_str());
+            let (mode, args) = (self.current_mode, self.current_args.clone());
+            let guard = self.set_current(scx_name.clone(), mode, args.clone());
+            let _ = self
+                .channel
+                .send(ScxMessage::RestartSched((scx_name, args, mode, guard)));
 
             Ok(())
         } else {
@@ -340,20 +379,17 @@ impl ScxLoader {
     ) -> zbus::fdo::Result<()> {
         check_authorization_inter(conn, &hdr, ROOT_ACTION_ID).await?;
 
-        if let Some(default_scx) = &self.default_sched {
-            let scx_name = default_scx.as_str();
+        if let Some(default_scx) = self.default_sched.clone() {
+            let mode = self.default_mode;
             log::info!(
-                "restoring default scheduler {scx_name:?} with mode {:?}..",
-                self.default_mode
+                "restoring default scheduler {:?} with mode {mode:?}..",
+                default_scx.as_str()
             );
 
-            let _ = self.channel.send(ScxMessage::SwitchSched((
-                default_scx.clone(),
-                self.default_mode,
-            )));
-            self.current_scx = Some(default_scx.clone());
-            self.current_mode = self.default_mode;
-            self.current_args = None;
+            let guard = self.set_current(default_scx.clone(), mode, None);
+            let _ = self
+                .channel
+                .send(ScxMessage::SwitchSched((default_scx, mode, guard)));
 
             Ok(())
         } else {
@@ -530,7 +566,7 @@ async fn worker_loop(
                 // send stop message to the runner
                 runner_tx.send(RunnerMessage::Stop).await?;
             }
-            ScxMessage::StartSched((scx_sched, sched_mode)) => {
+            ScxMessage::StartSched((scx_sched, sched_mode, guard)) => {
                 log::info!("Got event to start scheduler!");
 
                 // get scheduler args for the mode
@@ -543,18 +579,18 @@ async fn worker_loop(
 
                 // send message with scheduler and asociated args to the runner
                 runner_tx
-                    .send(RunnerMessage::Start((scx_sched, args)))
+                    .send(RunnerMessage::Start((scx_sched, args, guard)))
                     .await?;
             }
-            ScxMessage::StartSchedArgs((scx_sched, sched_args)) => {
+            ScxMessage::StartSchedArgs((scx_sched, sched_args, guard)) => {
                 log::info!("Got event to start scheduler with args!");
 
                 // send message with scheduler and asociated args to the runner
                 runner_tx
-                    .send(RunnerMessage::Start((scx_sched, sched_args)))
+                    .send(RunnerMessage::Start((scx_sched, sched_args, guard)))
                     .await?;
             }
-            ScxMessage::SwitchSched((scx_sched, sched_mode)) => {
+            ScxMessage::SwitchSched((scx_sched, sched_mode, guard)) => {
                 log::info!("Got event to switch scheduler!");
 
                 // get scheduler args for the mode
@@ -567,18 +603,18 @@ async fn worker_loop(
 
                 // send message with scheduler and asociated args to the runner
                 runner_tx
-                    .send(RunnerMessage::Switch((scx_sched, args)))
+                    .send(RunnerMessage::Switch((scx_sched, args, guard)))
                     .await?;
             }
-            ScxMessage::SwitchSchedArgs((scx_sched, sched_args)) => {
+            ScxMessage::SwitchSchedArgs((scx_sched, sched_args, guard)) => {
                 log::info!("Got event to switch scheduler with args!");
 
                 // send message with scheduler and asociated args to the runner
                 runner_tx
-                    .send(RunnerMessage::Switch((scx_sched, sched_args)))
+                    .send(RunnerMessage::Switch((scx_sched, sched_args, guard)))
                     .await?;
             }
-            ScxMessage::RestartSched((scx_sched, current_args, current_mode)) => {
+            ScxMessage::RestartSched((scx_sched, current_args, current_mode, guard)) => {
                 log::info!("Got event to restart scheduler!");
 
                 // Determine the arguments to use for restart
@@ -597,7 +633,7 @@ async fn worker_loop(
 
                 // send restart message to the runner
                 runner_tx
-                    .send(RunnerMessage::Restart((scx_sched, args)))
+                    .send(RunnerMessage::Restart((scx_sched, args, guard)))
                     .await?;
             }
         }
@@ -609,11 +645,14 @@ async fn handle_child_process(
     mut rx: tokio::sync::mpsc::Receiver<RunnerMessage>,
 ) -> Result<()> {
     let mut task: Option<tokio::task::JoinHandle<Result<Option<ExitStatus>>>> = None;
-    let mut cancel_token = Arc::new(tokio_util::sync::CancellationToken::new());
+    let mut cancel_token = Arc::new(CancellationToken::new());
 
     while let Some(message) = rx.recv().await {
         match message {
-            RunnerMessage::Switch((scx_sched, sched_args)) => {
+            // `check_not_running` refuses a start while a scheduler runs, so at
+            // most a task that has already ended is left to clean up here
+            RunnerMessage::Start((scx_sched, sched_args, guard))
+            | RunnerMessage::Switch((scx_sched, sched_args, guard)) => {
                 let Some(program) = sched_program(config, &scx_sched) else {
                     continue;
                 };
@@ -622,29 +661,14 @@ async fn handle_child_process(
                 stop_scheduler(&mut task, &mut cancel_token).await;
 
                 // overwise start scheduler
-                let handle = start_scheduler(program, sched_args, cancel_token.clone());
-                task = Some(handle);
-                log::debug!("Scheduler started");
-            }
-            RunnerMessage::Start((scx_sched, sched_args)) => {
-                // check if sched is running or not
-                if task.is_some() {
-                    log::error!("Scheduler wasn't finished yet. Stop already running scheduler!");
-                    continue;
-                }
-                let Some(program) = sched_program(config, &scx_sched) else {
-                    continue;
-                };
-
-                // overwise start scheduler
-                let handle = start_scheduler(program, sched_args, cancel_token.clone());
+                let handle = start_scheduler(program, sched_args, cancel_token.clone(), guard);
                 task = Some(handle);
                 log::debug!("Scheduler started");
             }
             RunnerMessage::Stop => {
                 stop_scheduler(&mut task, &mut cancel_token).await;
             }
-            RunnerMessage::Restart((scx_sched, sched_args)) => {
+            RunnerMessage::Restart((scx_sched, sched_args, guard)) => {
                 log::info!("Got event to restart scheduler!");
                 let Some(program) = sched_program(config, &scx_sched) else {
                     continue;
@@ -654,7 +678,7 @@ async fn handle_child_process(
                 stop_scheduler(&mut task, &mut cancel_token).await;
 
                 // restart scheduler with the same configuration
-                let handle = start_scheduler(program, sched_args, cancel_token.clone());
+                let handle = start_scheduler(program, sched_args, cancel_token.clone(), guard);
                 task = Some(handle);
                 log::debug!("Scheduler restarted");
             }
@@ -677,10 +701,12 @@ fn sched_program(config: &config::Config, scx_sched: &SchedName) -> Option<Strin
 fn start_scheduler(
     program: String,
     args: Vec<String>,
-    cancel_token: Arc<tokio_util::sync::CancellationToken>,
+    cancel_token: Arc<CancellationToken>,
+    guard: RunGuard,
 ) -> tokio::task::JoinHandle<Result<Option<ExitStatus>>> {
     // Ensure the child process exit is handled correctly in the runtime
     tokio::spawn(async move {
+        let _guard = guard;
         let mut retries = 0u32;
         let max_retries = 5u32;
 
@@ -753,7 +779,7 @@ fn spawn_scheduler(program: &str, args: Vec<String>) -> Result<Child> {
 
 async fn stop_scheduler(
     task: &mut Option<tokio::task::JoinHandle<Result<Option<ExitStatus>>>>,
-    cancel_token: &mut Arc<tokio_util::sync::CancellationToken>,
+    cancel_token: &mut Arc<CancellationToken>,
 ) {
     if let Some(task) = task.take() {
         log::debug!("Stopping already running scheduler..");
@@ -761,7 +787,7 @@ async fn stop_scheduler(
         let status = task.await;
         log::debug!("Scheduler was stopped with status: {status:?}");
         // Create a new cancellation token
-        *cancel_token = Arc::new(tokio_util::sync::CancellationToken::new());
+        *cancel_token = Arc::new(CancellationToken::new());
     }
 }
 
@@ -801,4 +827,45 @@ async fn check_authorization_inter(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn loader_running(scx_sched: SupportedSched) -> (ScxLoader, RunGuard) {
+        let (channel, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut loader = ScxLoader::new(config::get_default_config(), channel);
+        let guard = loader.set_current(
+            scx_sched.into(),
+            SchedMode::Gaming,
+            Some(vec!["-v".to_owned()]),
+        );
+        (loader, guard)
+    }
+
+    #[tokio::test]
+    async fn scheduler_that_exits_is_not_reported_as_running() {
+        let (loader, guard) = loader_running(SupportedSched::Rusty);
+        assert_eq!(loader.current_scheduler(), "scx_rusty");
+        assert!(loader.check_not_running().is_err());
+
+        let token = Arc::new(CancellationToken::new());
+        // exits with an error at once, on every retry
+        let task = start_scheduler("false".to_owned(), vec![], token, guard);
+        task.await.unwrap().unwrap();
+
+        assert_eq!(loader.current_scheduler(), "unknown");
+        assert_eq!(loader.scheduler_mode(), SchedMode::Auto);
+        assert!(loader.current_scheduler_args().is_empty());
+        assert!(loader.check_not_running().is_ok());
+    }
+
+    #[test]
+    fn end_of_the_previous_scheduler_leaves_the_new_one_alone() {
+        let (mut loader, old) = loader_running(SupportedSched::Rusty);
+        let _new = loader.set_current(SupportedSched::Lavd.into(), SchedMode::Auto, None);
+        drop(old);
+        assert_eq!(loader.current_scheduler(), "scx_lavd");
+    }
 }
